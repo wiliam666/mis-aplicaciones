@@ -1,0 +1,55 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Lista de usuarios autorizados por UID de Firebase Auth.
+    // Crear documento: /authorizedUsers/{uid} con { active: true, role: "admin"|"staff" }
+    function isAuthorized() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid)).data.active == true;
+    }
+
+    function isAdmin() {
+      return isAuthorized()
+        && get(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Denegación por defecto: nada público.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Datos clínicos: resultados de laboratorio.
+    // Contiene información sensible - solo usuarios autorizados autenticados.
+    match /resultados/{id} {
+      allow read, write: if isAuthorized();
+    }
+
+    // Catálogo y configuración operativa (no SIS).
+    match /config/{docId} {
+      allow read: if isAuthorized();
+      allow write: if isAuthorized();
+      // SIS/afiliados NO deben almacenarse aquí. Regla explícita de rechazo por nombre.
+      allow read, write: if docId == 'directory' || docId == 'sis' || docId == 'afiliados' ? false : isAuthorized();
+    }
+
+    // Usuarios de la aplicación (perfil operativo, NO credenciales locales en texto plano).
+    // Recomendación: migrar a Firebase Auth + claims/authorizedUsers; no usar este doc como auth.
+    match /usuarios/{id} {
+      allow read: if isAuthorized();
+      allow write: if isAdmin();
+    }
+
+    // Control de acceso Firebase Auth (quién puede usar la app).
+    match /authorizedUsers/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if isAdmin();
+    }
+  }
+}
